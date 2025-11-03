@@ -1,0 +1,6 @@
+.venv
+sim_build
+**/*.pyc
+**/*.xml
+.vscode
+
