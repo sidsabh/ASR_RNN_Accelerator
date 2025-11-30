@@ -1,6 +1,54 @@
-.venv
-sim_build
-**/*.pyc
-**/*.xml
-.vscode
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.ipynb_checkpoints/
 
+# Simulation
+sim_build/
+*.vcd
+*.fst
+*.wlf
+*.log
+results.xml
+transcript
+
+# Vivado/Synthesis
+*.jou
+*.log
+*.str
+*.xpr
+.Xil/
+*.cache/
+*.hw/
+*.ip_user_files/
+*.runs/
+*.sim/
+
+# Legacy/Archive
+legacy/
+bitstreams/
+constraints/
+reports/
+vivado/
+
+# OS
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# IDE
+.vscode/
+.idea/
+*.code-workspace
