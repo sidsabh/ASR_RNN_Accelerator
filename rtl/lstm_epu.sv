@@ -3,28 +3,6 @@
 //==============================================================================
 // LSTM Element-wise Processing Unit (EPU)
 //==============================================================================
-//
-// Implements element-wise operations for standard LSTM (Algorithm 1 from paper):
-//   it = σ(PE_i)
-//   ft = σ(PE_f)
-//   ot = σ(PE_o)
-//   gt = tanh(PE_g)
-//   ct = ft ⊙ ct-1 + it ⊙ gt
-//   ht = ot ⊙ tanh(ct)
-//
-// where PE_i, PE_f, PE_o, PE_g are outputs from PE array (after matrix-vector mul)
-//
-// Inputs:
-//   - pe_i, pe_f, pe_o, pe_g: Pre-activation values from PE buffers (Q22.10)
-//   - c_prev: Previous cell state (Q6.10)
-//
-// Outputs:
-//   - c_next: New cell state (Q6.10)
-//   - h_next: New hidden state (Q3.5)
-//
-// Note: Peephole connections not implemented yet (simplified version)
-//
-//==============================================================================
 
 module lstm_epu (
     input  logic     clk,
@@ -72,10 +50,18 @@ module lstm_epu (
     q1_7_t tanh_c;
 
     // Hidden state
-    logic signed [16:0] h_next_prod;   // Q1.15: o × tanh(c) (needs 17 bits for 9x8 mult)
+    logic signed [16:0] h_next_prod;   // Q1.15: o × tanh(c)
     logic signed [16:0] h_next_rounded; // Q1.15 after rounding
     logic signed [16:0] h_next_shifted; // After shift, before cast
     act_t h_next_comb;
+
+    // FIX 1 & 2 intermediates (declared locally for safety)
+    logic signed [31:0] f_mul_c_wide;
+    logic signed [31:0] i_mul_g_wide;
+    
+    // FIX 3 intermediate
+    logic signed [31:0] c_next_q22_10;
+
 
     //==========================================================================
     // Format Conversion: Q22.10 → Q3.5
@@ -126,13 +112,17 @@ module lstm_epu (
     assign f_mul_c_prev = $signed({1'b0, f_gate}) * c_prev;
 
     // Convert Q6.18 → Q6.10 by shifting right 8 bits with rounding
-    assign f_mul_c_q6_10 = cell_t'((f_mul_c_prev + 24'd128) >>> 8);  // Add 2^7 for rounding, cast to 16-bit
+    // FIX 1: Explicitly sign-extend 24-bit f_mul_c_prev to 32 bits.
+    assign f_mul_c_wide = {{8{f_mul_c_prev[23]}}, f_mul_c_prev}; // 8 repetition of MSB (24+8=32)
+    assign f_mul_c_q6_10 = cell_t'((f_mul_c_wide + 32'd128) >>> 8);
 
     // i × g: Q0.8 (unsigned) × Q1.7 (signed) → Q1.15 (16-bit)
     assign i_mul_g = $signed({1'b0, i_gate}) * $signed(g_gate);
 
     // Convert Q1.15 → Q6.10 by shifting right 5 bits with rounding
-    assign i_mul_g_q6_10 = cell_t'((i_mul_g + 16'd16) >>> 5);  // Add 2^4 for rounding, cast to 16-bit
+    // FIX 2: Explicitly sign-extend 16-bit i_mul_g to 32 bits.
+    assign i_mul_g_wide = {{16{i_mul_g[15]}}, i_mul_g}; // 16 repetition of MSB (16+16=32)
+    assign i_mul_g_q6_10 = cell_t'((i_mul_g_wide + 32'd16) >>> 5);
 
     // Sum: ct = (f ⊙ ct-1) + (i ⊙ g)
     assign c_next_comb = f_mul_c_q6_10 + i_mul_g_q6_10;
@@ -142,8 +132,9 @@ module lstm_epu (
     //==========================================================================
 
     // Convert ct from Q6.10 to Q3.5 for tanh LUT
-    // Sign-extend from 16-bit to 32-bit. Q6.10 and Q22.10 both have 10 fractional bits, so no shift needed.
-    assign c_next_q3_5 = q22_10_to_q3_5({{16{c_next_comb[15]}}, c_next_comb});
+    // FIX 3: Explicitly create Q22.10 from Q6.10 before calling the converter function.
+    assign c_next_q22_10 = {{16{c_next_comb[15]}}, c_next_comb};
+    assign c_next_q3_5 = q22_10_to_q3_5(c_next_q22_10);
 
     tanh_lut tanh_c_inst (
         .addr(c_next_q3_5),
@@ -176,22 +167,22 @@ module lstm_epu (
     // Assertions (for simulation)
     //==========================================================================
 
-    `ifdef SIMULATION
-        // Check for overflow in cell state
-        always_ff @(posedge clk) begin
-            if (enable) begin
-                if (c_next_comb > 16'sd32767 || c_next_comb < -16'sd32768) begin
-                    $warning("[EPU] Cell state overflow/underflow at time %t: c_next=%d", $time, c_next_comb);
-                end
-            end
-        end
-    `endif
+    // `ifdef SIMULATION
+    //     // Check for overflow in cell state
+    //     always_ff @(posedge clk) begin
+    //         if (enable) begin
+    //             if (c_next_comb > 16'sd32767 || c_next_comb < -16'sd32768) begin
+    //                 $warning("[EPU] Cell state overflow/underflow at time %t: c_next=%d", $time, c_next_comb);
+    //             end
+    //         end
+    //     end
+    // `endif
 
-    always_ff @(posedge clk) begin
-        if (enable) begin
-            $warning("DEBUG: time=%t enable=%b c_next=%d c_next_q3_5=%d tanh_c=%d o_gate=%d prod=%d comb=%d", 
-                     $time, enable, c_next_comb, c_next_q3_5, tanh_c, o_gate, h_next_prod, h_next_comb);
-        end
-    end
+    // always_ff @(posedge clk) begin
+    //     if (enable) begin
+    //         $warning("DEBUG: time=%t enable=%b c_next=%d c_next_q3_5=%d tanh_c=%d o_gate=%d prod=%d comb=%d", 
+    //                  $time, enable, c_next_comb, c_next_q3_5, tanh_c, o_gate, h_next_prod, h_next_comb);
+    //     end
+    // end
 
 endmodule
