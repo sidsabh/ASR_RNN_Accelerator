@@ -27,7 +27,7 @@ module bram_controller #(
         COMPUTE_X,
         COMPUTE_H,
         READ_CONTEXT,
-        WRITE_CONTEXT,
+        DRAIN_PIPELINE,
         DONE
     } state_t;
     
@@ -75,10 +75,15 @@ module bram_controller #(
             
             COMPUTE_X: begin
                 en_pe = 1;
-                addr_data = count; // 0 to INPUT_SIZE-1
-                addr_weight = count; // Column index
+                // Pipeline fix: LOAD_BIAS prefetched addr 0.
+                // Here we start requesting from addr 1.
+                addr_data = count + 1; 
+                addr_weight = count + 1;
                 /* verilator lint_off WIDTHEXPAND */
-                if (count == INPUT_SIZE - 1) next_state = COMPUTE_H;
+                // Loop runs for INPUT_SIZE - 1 cycles (requests 1..INPUT_SIZE-1)
+                if (count >= INPUT_SIZE - 2) begin
+                    next_state = COMPUTE_H;
+                end
                 /* verilator lint_on WIDTHEXPAND */
             end
             
@@ -86,11 +91,23 @@ module bram_controller #(
                 en_pe = 1;
                 /* verilator lint_off WIDTHEXPAND */
                 /* verilator lint_off WIDTHTRUNC */
-                addr_data = INPUT_SIZE + count; // h_{t-1} follows x_t in memory?
+                // Prefetch from COMPUTE_X transition handles the first element of H?
+                // Last req in COMPUTE_X was INPUT_SIZE-1.
+                // First req here should be INPUT_SIZE.
+                // count starts at 0.
+                addr_data = INPUT_SIZE + count; 
                 addr_weight = INPUT_SIZE + count;
-                if (count == HIDDEN_SIZE - 1) next_state = READ_CONTEXT;
+                if (count >= HIDDEN_SIZE - 1) begin
+                    next_state = DRAIN_PIPELINE;
+                end
                 /* verilator lint_on WIDTHTRUNC */
                 /* verilator lint_on WIDTHEXPAND */
+            end
+
+            DRAIN_PIPELINE: begin
+                // Capture the last accumulation from COMPUTE_H
+                en_pe = 1;
+                next_state = READ_CONTEXT;
             end
             
             READ_CONTEXT: begin
@@ -103,7 +120,7 @@ module bram_controller #(
             
             DONE: begin
                 done = 1;
-                if (!start) next_state = IDLE;
+                next_state = IDLE;  // Always return to IDLE
             end
         endcase
         /* verilator lint_on CASEINCOMPLETE */

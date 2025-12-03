@@ -20,7 +20,7 @@ async def test_lstm_epu(dut):
     W_DATA = 8
     
     # Clock
-    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     
     # Reset
     dut.rst_n.value = 0
@@ -36,10 +36,10 @@ async def test_lstm_epu(dut):
     await RisingEdge(dut.clk)
     
     # Fixed point helpers
-    fp_gate = FixedPoint(width=8, frac_bits=8, signed=False) # Q0.8
-    fp_tanh = FixedPoint(width=8, frac_bits=7, signed=True)  # Q1.7
-    fp_cell = FixedPoint(width=16, frac_bits=10, signed=True)
-    fp_signal = FixedPoint(width=8, frac_bits=5, signed=True)
+    fp_gate = FixedPoint(width=8, frac_bits=8, signed=False) # Q0.8 (sigmoid)
+    fp_tanh = FixedPoint(width=8, frac_bits=7, signed=True)  # Q1.7 (tanh)
+    fp_cell = FixedPoint(width=16, frac_bits=10, signed=True) # Q6.10
+    fp_signal = FixedPoint(width=8, frac_bits=5, signed=True) # Q3.5
     
     # Test Case 1: Random inputs
     for i in range(10):
@@ -65,21 +65,40 @@ async def test_lstm_epu(dut):
         
         await RisingEdge(dut.clk)
         from cocotb.triggers import Timer
-        await Timer(1, units="ns")
-        
+        await Timer(1, unit="ns")
+
         # Compute expected
-        # 1. LUT lookups
-        def get_lut_val(val, func, fp_out, signed_in=True):
-            # Extract top 8 bits
-            # val is 16-bit signed.
-            # In Verilog: val[15:8]
-            # In Python:
-            if val < 0: val += 65536
-            addr = (val >> 8) & 0xFF
-            if addr >= 128: addr -= 256 # Signed 8-bit address
-            
-            # Convert address to float input
-            # Addr is Q3.5
+        # 1. LUT lookups (matching RTL saturate_acc function)
+        def saturate_acc(val):
+            """Saturate 16-bit accumulator to 8-bit address (Q3.5)
+            Extracts bits [11:4] with saturation checking [14:11]
+            """
+            # Convert to unsigned representation
+            if val < 0:
+                val += 65536
+
+            sign = (val >> 15) & 1
+            if sign == 0:  # Positive
+                # Check overflow: any bits set in [14:11]
+                if (val >> 11) & 0xF:
+                    return 127
+                else:
+                    return (val >> 4) & 0xFF
+            else:  # Negative
+                # Check underflow: not all bits set in [14:11]
+                if ((val >> 11) & 0xF) != 0xF:
+                    return -128
+                else:
+                    addr = (val >> 4) & 0xFF
+                    if addr >= 128:
+                        addr -= 256
+                    return addr
+
+        def get_lut_val(val, func, fp_out):
+            # Use RTL saturation function
+            addr = saturate_acc(val)
+
+            # Convert address to float input (Q3.5)
             x_float = addr / 32.0
             y_float = func(x_float)
             return fp_out.quantize(y_float)
@@ -112,16 +131,44 @@ async def test_lstm_epu(dut):
         
         # 3. Hidden State
         # h_t = o * tanh(c_t)
-        # Tanh LUT on c_t
-        tanh_c = get_lut_val(c_t_expected, np.tanh, fp_tanh)
+        # Tanh LUT on c_t (uses saturate_cell function)
+        def saturate_cell(val):
+            """Saturate 16-bit cell state to 8-bit address (Q3.5)
+            Extracts bits [12:5] with saturation checking [14:12]
+            """
+            # Convert to unsigned representation
+            if val < 0:
+                val += 65536
+
+            sign = (val >> 15) & 1
+            if sign == 0:  # Positive
+                # Check overflow: any bits set in [14:12]
+                if (val >> 12) & 0x7:
+                    return 127
+                else:
+                    return (val >> 5) & 0xFF
+            else:  # Negative
+                # Check underflow: not all bits set in [14:12]
+                if ((val >> 12) & 0x7) != 0x7:
+                    return -128
+                else:
+                    addr = (val >> 5) & 0xFF
+                    if addr >= 128:
+                        addr -= 256
+                    return addr
+
+        addr_c = saturate_cell(c_t_expected)
+        x_float = addr_c / 32.0
+        y_float = np.tanh(x_float)
+        tanh_c = fp_tanh.quantize(y_float)
         
         # Shift from RTL: SHIFT_MUL_O=10
         h_t_expected = fp_mul(sig_o, tanh_c, shift=10)
         h_t_expected = wrap(h_t_expected, 8)
         
         # Check outputs
-        got_c = dut.c_t.value.signed_integer
-        got_h = dut.h_t.value.signed_integer
+        got_c = dut.c_t.value.to_signed()
+        got_h = dut.h_t.value.to_signed()
         
         if got_c != c_t_expected or got_h != h_t_expected:
             dut._log.info(f"Mismatch at i={i}")

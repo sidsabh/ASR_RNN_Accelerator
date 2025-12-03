@@ -36,10 +36,24 @@ module lstm_epu #(
     
     logic signed [7:0] addr_i, addr_f, addr_o, addr_g, addr_c;
     
-    assign addr_i = gate_i_in[W_ACC-1 -: 8]; // Simple slicing for now
-    assign addr_f = gate_f_in[W_ACC-1 -: 8];
-    assign addr_o = gate_o_in[W_ACC-1 -: 8];
-    assign addr_g = gate_g_in[W_ACC-1 -: 8];
+    // Saturation Logic for Accumulator (Q7.9) -> LUT Address (Q3.5)
+    // We want bits [11:4]. Check overflow on [14:11].
+    function automatic logic signed [7:0] saturate_acc(input logic signed [15:0] val);
+        logic sign;
+        sign = val[15];
+        if (sign == 0) begin // Positive
+            if (|val[14:11]) return 8'd127; // Saturate max
+            else return val[11:4];
+        end else begin // Negative
+            if (!(&val[14:11])) return -8'd128; // Saturate min
+            else return val[11:4];
+        end
+    endfunction
+
+    assign addr_i = saturate_acc(gate_i_in);
+    assign addr_f = saturate_acc(gate_f_in);
+    assign addr_o = saturate_acc(gate_o_in);
+    assign addr_g = saturate_acc(gate_g_in);
     
     // LUT outputs (0..1 for sigmoid, -1..1 for tanh)
     // Sigmoid: unsigned Q0.8 (0 to 255 representing 0.0 to 1.0)
@@ -58,12 +72,13 @@ module lstm_epu #(
     // c_t = f_t * c_{t-1} + i_t * g_t
     // f_t (Q0.8) * c_prev (Q6.10) -> Q6.18
     // i_t (Q0.8) * g_t (Q1.7) -> Q1.15
-    
+
     // We need to align to W_CELL (Q6.10).
     // Shift amounts depend on fixed point format.
     // Let's use parameters for shifts.
-    parameter int SHIFT_MUL_F = 8;
-    parameter int SHIFT_MUL_I = 5; // 8+7-10 = 5
+    parameter int SHIFT_MUL_F = 7; // Q0.7 * Q6.10 -> Q6.17 -> shift 7 -> Q6.10
+    parameter int SHIFT_MUL_I = 3; // Q0.7 * Q1.6 -> Q1.13 -> shift 3 -> Q6.10
+    
     
     logic signed [W_CELL+8:0] term1;
     logic signed [16:0]       term2; // 8+8+1
@@ -82,16 +97,37 @@ module lstm_epu #(
     // For now simple assign
     assign c_t = c_t_next;
     
+    always_comb begin
+        if (en && (gate_i_in != 0 || gate_g_in != 0)) begin
+             $display("[%0t] EPU: i_in=%0d g_in=%0d -> addr_i=%0d addr_g=%0d -> sig_i=%0d tanh_g=%0d -> term2=%0d -> c_t=%0d", 
+                      $time, gate_i_in, gate_g_in, addr_i, addr_g, sig_i, tanh_g, term2, c_t);
+        end
+    end
+    
     // Hidden State
     // h_t = o_t * tanh(c_t)
     
-    assign addr_c = c_t_next[W_CELL-1 -: 8]; // Address for tanh(c_t)
+    // Saturation Logic for Cell State (Q5.10) -> LUT Address (Q3.5)
+    // We want bits [12:5]. Check overflow on [14:12].
+    function automatic logic signed [7:0] saturate_cell(input logic signed [15:0] val);
+        logic sign;
+        sign = val[15];
+        if (sign == 0) begin // Positive
+            if (|val[14:12]) return 8'd127; // Saturate max
+            else return val[12:5];
+        end else begin // Negative
+            if (!(&val[14:12])) return -8'd128; // Saturate min
+            else return val[12:5];
+        end
+    endfunction
+
+    assign addr_c = saturate_cell(c_t_next); // Address for tanh(c_t)
     logic signed [7:0] tanh_c;
     lut_tanh u_lut_c (.addr(addr_c), .data(tanh_c));
     
     logic signed [16:0] term_h;
-    parameter int SHIFT_MUL_O = 10; // 8+7-5 = 10
-    
+    parameter int SHIFT_MUL_O = 8; // Q0.7 * Q1.6 -> Q1.13 -> shift 8 -> Q3.5
+
     assign term_h = $signed({1'b0, sig_o}) * tanh_c;
     
     assign h_t = W_DATA'(term_h >>> SHIFT_MUL_O);

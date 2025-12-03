@@ -14,7 +14,7 @@ async def test_pe_array(dut):
     W_ACC = 16
     
     # Clock
-    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     
     # Reset
     dut.rst_n.value = 0
@@ -76,57 +76,57 @@ async def test_pe_array(dut):
             packed_int >>= width
         return values
 
-    # Test Case 1: Parallel Load Bias + Product
+    # Test Case 1: Parallel Load Bias (pure bias load, ignores weight*data)
     data = 5
     weights = [random.randint(-10, 10) for _ in range(N_PE)]
     biases = [random.randint(0, 100) for _ in range(N_PE)]
-    
+
     dut.data_in.value = data
     dut.weights.value = pack_values(weights, W_WEIGHT)
     dut.biases.value = pack_values(biases, W_ACC)
     dut.load_bias.value = 1
     dut.en.value = 1
-    
+
     await RisingEdge(dut.clk)
     from cocotb.triggers import Timer
-    await Timer(1, units="ns")
-    
+    await Timer(1, unit="ns")
+
     # Check outputs
     # Read as single integer
     try:
-        out_int = dut.data_out.value.integer
+        out_int = dut.data_out.value.to_unsigned()
     except ValueError:
         # Handle X/Z
-        out_int = 0 # Fail
-        
+        out_int = 0  # Fail
+
     got_values = unpack_values(out_int, N_PE, W_ACC)
-    
+
     for i in range(N_PE):
-        expected = biases[i] + (weights[i] * data)
+        expected = biases[i]  # RTL now does pure bias load: acc <= bias (ignores product)
         got = got_values[i]
         assert got == expected, f"PE {i} Failed: Got {got}, Expected {expected}"
-    
+
     dut._log.info("Case 1 Pass")
     
     # Test Case 2: Accumulate with new data
     data2 = -2
     weights2 = [random.randint(-10, 10) for _ in range(N_PE)]
-    
+
     dut.data_in.value = data2
     dut.weights.value = pack_values(weights2, W_WEIGHT)
     dut.load_bias.value = 0
-    
-    # Update expected
-    expected_accs = [biases[i] + (weights[i] * data) + (weights2[i] * data2) for i in range(N_PE)]
-    
+
+    # Update expected (bias was loaded in case 1, now accumulate products)
+    expected_accs = [biases[i] + (weights2[i] * data2) for i in range(N_PE)]
+
     await RisingEdge(dut.clk)
-    await Timer(1, units="ns")
-    
-    out_int = dut.data_out.value.integer
+    await Timer(1, unit="ns")
+
+    out_int = dut.data_out.value.to_unsigned()
     got_values = unpack_values(out_int, N_PE, W_ACC)
-    
+
     for i in range(N_PE):
         got = got_values[i]
         assert got == expected_accs[i], f"PE {i} Accumulate Failed: Got {got}, Expected {expected_accs[i]}"
-        
+
     dut._log.info("Case 2 Pass")

@@ -2,6 +2,20 @@
 
 FPGA-based Recurrent Neural Network accelerator for speech recognition.
 
+The repo includes full test coverage from unit to integration:
+
+Test	Module	Purpose
+test_pe	pe.sv	MAC correctness, bias behavior, wrapping
+test_pe_array	pe_array.sv	Packed array indexing, parallel MACs
+test_lstm_epu	lstm_epu.sv	Nonlinearities, fixed-point math, LUTs
+test_lstm_ref	Python	PyTorch vs fixed-point reference
+test_rnn_top	rnn_top.sv	Full end-to-end LSTM cycle
+Running everything:
+make test-all
+
+
+Each module is tested independently and then integrated.
+
 ## Directory Structure
 
 ```
