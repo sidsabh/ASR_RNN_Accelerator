@@ -109,6 +109,14 @@ test-rnn-top-large: gen-luts ## Test RNN Top with INPUT_SIZE=123, HIDDEN_SIZE=25
 		EXTRA_ARGS="-I$(RTL_DIR) -GINPUT_SIZE=123 -GHIDDEN_SIZE=256 -GN_PE=64" \
 		VERILOG_SOURCES="$(RTL_DIR)/pe.sv $(RTL_DIR)/pe_array.sv $(RTL_DIR)/lut.sv $(RTL_DIR)/lstm_epu.sv $(RTL_DIR)/lstm_cell.sv $(RTL_DIR)/rnn_top.sv"
 
+.PHONY: test-rnn-top-real
+test-rnn-top-real: gen-luts ## Test RNN Top with real weights only (INPUT_SIZE=123, HIDDEN_SIZE=256)
+	@echo "Testing RNN Top with real weights..."
+	@$(MAKE) sim COCOTB_TEST_MODULES=tests.test_rnn_top TOPLEVEL=rnn_top \
+		COCOTB_TESTCASE=test_rnn_top_real_weights \
+		EXTRA_ARGS="-I$(RTL_DIR) -GINPUT_SIZE=123 -GHIDDEN_SIZE=256 -GN_PE=64" \
+		VERILOG_SOURCES="$(RTL_DIR)/pe.sv $(RTL_DIR)/pe_array.sv $(RTL_DIR)/lut.sv $(RTL_DIR)/lstm_epu.sv $(RTL_DIR)/lstm_cell.sv $(RTL_DIR)/rnn_top.sv"
+
 .PHONY: test-e2e
 test-e2e: gen-luts ## Test full RNN system (end-to-end)
 	@echo "Testing RNN Top (E2E)..."

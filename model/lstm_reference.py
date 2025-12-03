@@ -99,6 +99,163 @@ class LSTMReference:
         self.W_hh = {g: fixed_to_float(w, Q3_5) for g, w in W_hh_dict.items()}
         self.bias = {g: fixed_to_float(b, Q3_5) for g, b in bias_dict.items()}
 
+    def load_pytorch_weights(self, filepath):
+        """
+        Load weights from a PyTorch checkpoint file.
+        Expects a state_dict with keys like 'rnn.weight_ih_l0', etc.
+        
+        Assumes standard PyTorch LSTM order: i, f, g, o
+        """
+        import torch
+        
+        print(f"Loading weights from {filepath}...")
+        try:
+            state_dict = torch.load(filepath, map_location='cpu')
+        except Exception as e:
+            print(f"Error loading file: {e}")
+            return
+
+        # Handle if it's a full model checkpoint (e.g. 'state_dict' key)
+        if 'state_dict' in state_dict:
+            state_dict = state_dict['state_dict']
+            
+        # Look for LSTM weights. 
+        # We search for keys ending in weight_ih_l0, etc.
+        keys = state_dict.keys()
+        ih_key = next((k for k in keys if k.endswith('weight_ih_l0')), None)
+        hh_key = next((k for k in keys if k.endswith('weight_hh_l0')), None)
+        bias_ih_key = next((k for k in keys if k.endswith('bias_ih_l0')), None)
+        bias_hh_key = next((k for k in keys if k.endswith('bias_hh_l0')), None)
+        
+        if not ih_key:
+            print("Could not find LSTM weights (weight_ih_l0) in file keys:", list(keys))
+            # Fallback: try to find any key with 'lstm' and 'weight'
+            return
+            
+        w_ih = state_dict[ih_key].numpy()
+        w_hh = state_dict[hh_key].numpy()
+        b_ih = state_dict[bias_ih_key].numpy()
+        b_hh = state_dict[bias_hh_key].numpy()
+        
+        # PyTorch stores weights as (4*hidden, input). 
+        # Order is i, f, g, o
+        gate_order = ['i', 'f', 'g', 'o']
+        
+        # Split
+        w_ih_chunks = np.split(w_ih, 4, axis=0)
+        w_hh_chunks = np.split(w_hh, 4, axis=0)
+        b_ih_chunks = np.split(b_ih, 4)
+        b_hh_chunks = np.split(b_hh, 4)
+        
+        self.W_ih = {}
+        self.W_hh = {}
+        self.bias = {}
+        
+        for idx, gate in enumerate(gate_order):
+            self.W_ih[gate] = w_ih_chunks[idx]
+            self.W_hh[gate] = w_hh_chunks[idx]
+            # PyTorch sums the biases: bias = b_ih + b_hh
+            self.bias[gate] = b_ih_chunks[idx] + b_hh_chunks[idx]
+            
+        # Re-quantize to Q3.5
+        self.quantize_weights()
+        print(f"Successfully loaded and quantized weights from {filepath}")
+
+    def load_text_weights(self, dir_path):
+        """
+        Load weights from text files in the specified directory.
+        Expected files: W_x{g}.txt, W_h{g}.txt, b_{g}.txt, scales_{g}.txt
+        where g in [i, f, o, c] (c maps to g)
+        
+        The weights in text files are integers that need to be scaled by the factors
+        in scales_{g}.txt to get the float values, then re-quantized to Q3.5.
+        """
+        import os
+        
+        print(f"Loading weights from directory {dir_path}...")
+        
+        gate_map = {'i': 'i', 'f': 'f', 'o': 'o', 'c': 'g'}
+        
+        self.W_ih_q = {}
+        self.W_hh_q = {}
+        self.bias_q = {}
+        
+        for file_gate, model_gate in gate_map.items():
+            try:
+                # Load scales
+                scales_path = os.path.join(dir_path, f"scales_{file_gate}.txt")
+                scale_wx = 1.0
+                scale_wh = 1.0
+                scale_b = 1.0
+                
+                if os.path.exists(scales_path):
+                    with open(scales_path, 'r') as f:
+                        for line in f:
+                            if 'scale_w_x' in line:
+                                scale_wx = float(line.split(':')[1].strip())
+                            elif 'scale_w_h' in line:
+                                scale_wh = float(line.split(':')[1].strip())
+                            elif 'scale_b' in line:
+                                scale_b = float(line.split(':')[1].strip())
+                else:
+                    print(f"Warning: Scales file not found {scales_path}, assuming scale=1.0")
+
+                # Load W_x (W_ih)
+                wx_path = os.path.join(dir_path, f"W_x{file_gate}.txt")
+                if not os.path.exists(wx_path):
+                    print(f"Error: File not found {wx_path}")
+                    return
+                
+                with open(wx_path, 'r') as f:
+                    vals = [int(line.strip()) for line in f if line.strip()]
+                
+                if len(vals) != self.hidden_size * self.input_size:
+                    print(f"Error: {wx_path} has {len(vals)} values, expected {self.hidden_size*self.input_size}")
+                    return
+                
+                # Convert to float then re-quantize to Q3.5
+                wx_float = np.array(vals) * scale_wx
+                self.W_ih_q[model_gate] = float_to_fixed(wx_float, Q3_5, np.int8).reshape(self.hidden_size, self.input_size)
+                
+                # Load W_h (W_hh)
+                wh_path = os.path.join(dir_path, f"W_h{file_gate}.txt")
+                with open(wh_path, 'r') as f:
+                    vals = [int(line.strip()) for line in f if line.strip()]
+                    
+                if len(vals) != self.hidden_size * self.hidden_size:
+                    print(f"Error: {wh_path} has {len(vals)} values, expected {self.hidden_size*self.hidden_size}")
+                    return
+                
+                wh_float = np.array(vals) * scale_wh
+                self.W_hh_q[model_gate] = float_to_fixed(wh_float, Q3_5, np.int8).reshape(self.hidden_size, self.hidden_size)
+                
+                # Load bias
+                b_path = os.path.join(dir_path, f"b_{file_gate}.txt")
+                with open(b_path, 'r') as f:
+                    vals = [int(line.strip()) for line in f if line.strip()]
+                    
+                if len(vals) != self.hidden_size:
+                    print(f"Error: {b_path} has {len(vals)} values, expected {self.hidden_size}")
+                    return
+                
+                b_float = np.array(vals) * scale_b
+                self.bias_q[model_gate] = float_to_fixed(b_float, Q3_5, np.int8)
+                
+            except Exception as e:
+                print(f"Error parsing files for gate {file_gate}: {e}")
+                import traceback
+                traceback.print_exc()
+                return
+
+        # Update float shadows for consistency
+        self.W_ih = {g: fixed_to_float(w, Q3_5) for g, w in self.W_ih_q.items()}
+        self.W_hh = {g: fixed_to_float(w, Q3_5) for g, w in self.W_hh_q.items()}
+        self.bias = {g: fixed_to_float(b, Q3_5) for g, b in self.bias_q.items()}
+        
+        print(f"Successfully loaded and re-quantized weights from {dir_path}")
+
+
+
     def forward(self, x_q, h_prev_q, c_prev_q):
         """
         LSTM forward pass with fixed-point arithmetic.
