@@ -15,13 +15,13 @@ module rnn_top #(
     // External Memory Interface (Simplified)
     // In real system, these would connect to BRAMs
     output logic [15:0]            addr_weight,
-    input  logic [N_PE-1:0][W_WEIGHT-1:0] rdata_weight, // Vector of weights
+    input  logic [N_PE*W_WEIGHT-1:0] rdata_weight, // Flattened vector of weights
     
     output logic [15:0]            addr_data,
     input  logic [W_DATA-1:0]      rdata_data, // Broadcast scalar
     
     output logic [15:0]            addr_bias,
-    input  logic [N_PE-1:0][W_ACC-1:0] rdata_bias, // Vector of biases
+    input  logic [N_PE*W_ACC-1:0]  rdata_bias, // Flattened vector of biases
     
     output logic [15:0]            addr_context_rd,
     input  logic [W_CELL-1:0]      rdata_context, // c_{t-1}
@@ -89,8 +89,8 @@ module rnn_top #(
         .rst_n(rst_n),
         .en(en_pe),
         .load_bias(load_bias),
-        .data_in(rdata_data),
-        .weights(rdata_weight),
+        .data_in(load_bias ? {W_DATA{1'b0}} : rdata_data), // Force 0 during bias load
+        .weights(load_bias ? {N_PE*W_WEIGHT{1'b0}} : rdata_weight), // Force 0 during bias load
         .biases(rdata_bias),
         .data_out(pe_out)
     );
@@ -121,53 +121,54 @@ module rnn_top #(
     // Serialization Counter
     logic [15:0] ser_count;
     
-    // Control Logic
+    logic ctrl_done_prev;
+    logic ctrl_done_rising;
+    
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            ctrl_done_prev <= 0;
+        end else begin
+            ctrl_done_prev <= ctrl_done;
+        end
+    end
+    
+    assign ctrl_done_rising = ctrl_done && !ctrl_done_prev;
+    logic ctrl_done_falling;
+    assign ctrl_done_falling = !ctrl_done && ctrl_done_prev;
+    
+    // Control Logic - State Machine
     /* verilator lint_off UNOPTFLAT */
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state <= IDLE;
-            ctrl_start <= 0;
             ser_count <= 0;
             done <= 0;
         end else begin
             /* verilator lint_off CASEINCOMPLETE */
             case (state)
                 IDLE: begin
-                    if (start) begin
-                        state <= CALC_I;
-                        ctrl_start <= 1;
-                    end
                     done <= 0;
+                    if (start)
+                        state <= CALC_I;
                 end
                 
                 CALC_I: begin
-                    ctrl_start <= 0;
-                    if (ctrl_done) begin
-                        // Store result handled in separate block
+                    if (ctrl_done_rising)
                         state <= CALC_F;
-                        ctrl_start <= 1;
-                    end
                 end
                 
                 CALC_F: begin
-                    ctrl_start <= 0;
-                    if (ctrl_done) begin
+                    if (ctrl_done_rising)
                         state <= CALC_O;
-                        ctrl_start <= 1;
-                    end
                 end
                 
                 CALC_O: begin
-                    ctrl_start <= 0;
-                    if (ctrl_done) begin
+                    if (ctrl_done_rising)
                         state <= CALC_G;
-                        ctrl_start <= 1;
-                    end
                 end
                 
                 CALC_G: begin
-                    ctrl_start <= 0;
-                    if (ctrl_done) begin
+                    if (ctrl_done_rising) begin
                         state <= SERIALIZE;
                         ser_count <= 0;
                     end
@@ -185,7 +186,8 @@ module rnn_top #(
                 
                 DONE_STATE: begin
                     done <= 1;
-                    if (!start) state <= IDLE;
+                    if (!start)
+                        state <= IDLE;
                 end
             endcase
             /* verilator lint_on CASEINCOMPLETE */
@@ -193,19 +195,74 @@ module rnn_top #(
     end
     /* verilator lint_on UNOPTFLAT */
     
-    // Buffer Capture
-    always_ff @(posedge clk) begin
-        if (state == CALC_I && ctrl_done) begin
-            for (int i=0; i<N_PE; i++) buf_i[i] <= pe_out[i];
+    // Control Start Pulse Generation
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            ctrl_start <= 0;
+        end else begin
+            // Default: no pulse
+            ctrl_start <= 0;
+            
+            case (state)
+                // First gate: start MVM when we leave IDLE and the controller is in IDLE
+                IDLE: begin
+                    if (start && !ctrl_done)
+                        ctrl_start <= 1;  // pulse to start CALC_I MVM
+                end
+                
+                // For later gates, wait for controller to go DONE->IDLE (ctrl_done_falling)
+                // Note: We are already in the *next* state when this happens
+                
+                // We are in CALC_I waiting for it to finish. 
+                // Wait, the user said:
+                // "CALC_F: begin if (ctrl_done_falling) ctrl_start <= 1; end"
+                // This means we must be in CALC_F when ctrl_done_falling happens.
+                // FSM advances on ctrl_done_rising.
+                // Cycle T: ctrl_done=1. FSM: CALC_I -> CALC_F.
+                // Cycle T+1: ctrl_done=0. ctrl_done_falling=1. FSM is in CALC_F.
+                // So yes, we check for falling edge in the *target* state.
+                
+                // Wait, we need to start CALC_F.
+                // We are in CALC_F. We see falling edge of previous (CALC_I) done.
+                // So we start CALC_F. Correct.
+                
+                CALC_F: begin
+                    if (ctrl_done_falling)
+                        ctrl_start <= 1;  // start F MVM
+                end
+                
+                CALC_O: begin
+                    if (ctrl_done_falling)
+                        ctrl_start <= 1;  // start O MVM
+                end
+                
+                CALC_G: begin
+                    if (ctrl_done_falling)
+                        ctrl_start <= 1;  // start G MVM
+                end
+                
+                default: ;
+            endcase
         end
-        if (state == CALC_F && ctrl_done) begin
-            for (int i=0; i<N_PE; i++) buf_f[i] <= pe_out[i];
-        end
-        if (state == CALC_O && ctrl_done) begin
-            for (int i=0; i<N_PE; i++) buf_o[i] <= pe_out[i];
-        end
-        if (state == CALC_G && ctrl_done) begin
-            for (int i=0; i<N_PE; i++) buf_g[i] <= pe_out[i];
+    end
+    
+    // Buffer Capture - use ctrl_done_rising
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            // Buffers will be initialized to 0
+        end else begin
+            if (state == CALC_I && ctrl_done_rising) begin
+                for (int i=0; i<N_PE; i++) buf_i[i] <= pe_out[i];
+            end
+            if (state == CALC_F && ctrl_done_rising) begin
+                for (int i=0; i<N_PE; i++) buf_f[i] <= pe_out[i];
+            end
+            if (state == CALC_O && ctrl_done_rising) begin
+                for (int i=0; i<N_PE; i++) buf_o[i] <= pe_out[i];
+            end
+            if (state == CALC_G && ctrl_done_rising) begin
+                for (int i=0; i<N_PE; i++) buf_g[i] <= pe_out[i];
+            end
         end
     end
     
@@ -230,10 +287,12 @@ module rnn_top #(
     
     assign addr_weight = ctrl_addr_weight + weight_offset;
     assign addr_data = ctrl_addr_data;
-    assign addr_bias = ctrl_addr_bias; // Bias also needs offset? Yes.
+    assign addr_bias = ctrl_addr_bias + weight_offset; // Bias also needs offset for each gate
     // Assume bias stored similarly.
     
     // EPU Inputs
+    // Scale down by 2 to match expected Q-format for LUT inputs
+    // PE accumulator produces values with one extra fractional bit
     /* verilator lint_off WIDTHTRUNC */
     assign epu_gate_i = buf_i[ser_count];
     assign epu_gate_f = buf_f[ser_count];

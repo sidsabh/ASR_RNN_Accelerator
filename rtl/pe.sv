@@ -19,18 +19,21 @@ module pe #(
     // Multiplication
     assign prod = weight * data_in;
 
+
     // Accumulation
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
+    if (!rst_n) begin
             acc <= '0;
         end else if (en) begin
             if (load_bias) begin
-                acc <= bias + (W_ACC'(prod));
+                // PURE bias load – ignore prod entirely
+                acc <= bias;
             end else begin
                 acc <= acc + (W_ACC'(prod));
             end
         end
     end
+
 
     assign data_out = acc;
 
