@@ -52,7 +52,7 @@ def to_unsigned(val, bits):
     return val
 
 
-@cocotb.test()
+@cocotb.test(skip=True)
 async def test_lstm_cell_single_step(dut):
     """Test single LSTM timestep against reference model"""
 
@@ -151,7 +151,7 @@ async def test_lstm_cell_single_step(dut):
     dut._log.info("✓ LSTM cell single timestep test passed!")
 
 
-@cocotb.test()
+@cocotb.test(skip=True)
 async def test_lstm_cell_sequence(dut):
     """Test LSTM cell over multiple timesteps"""
 

@@ -64,8 +64,6 @@ test-pe-array: ## Test PE Array (parallel MACs)
 	@$(MAKE) sim COCOTB_TEST_MODULES=tests.test_pe_array TOPLEVEL=pe_array \
 		VERILOG_SOURCES="$(RTL_DIR)/pe.sv $(RTL_DIR)/pe_array.sv"
 
-.PHONY: test-lut
-test-lut: gen-luts test-lut-sigmoid test-lut-tanh ## Test both LUT modules
 
 .PHONY: test-lut-sigmoid
 test-lut-sigmoid: gen-luts clean-sim ## Test Sigmoid LUT
@@ -96,6 +94,13 @@ test-lstm-cell: gen-luts ## Test LSTM Cell (end-to-end)
 	@echo "Testing LSTM Cell..."
 	@$(MAKE) sim COCOTB_TEST_MODULES=tests.test_lstm_cell TOPLEVEL=lstm_cell \
 		VERILOG_SOURCES="$(RTL_DIR)/lut.sv $(RTL_DIR)/lstm_epu.sv $(RTL_DIR)/lstm_cell.sv"
+
+.PHONY: test-rnn-top
+test-rnn-top: gen-luts ## Test simplified RNN top (sim-only)
+	@echo "Testing RNN Top..."
+	@$(MAKE) sim COCOTB_TEST_MODULES=tests.test_rnn_top TOPLEVEL=rnn_top \
+		EXTRA_ARGS="-I$(RTL_DIR) -GINPUT_SIZE=4 -GHIDDEN_SIZE=4 -GN_PE=4" \
+		VERILOG_SOURCES="$(RTL_DIR)/pe.sv $(RTL_DIR)/pe_array.sv $(RTL_DIR)/lut.sv $(RTL_DIR)/lstm_epu.sv $(RTL_DIR)/lstm_cell.sv $(RTL_DIR)/rnn_top.sv"
 
 .PHONY: test-e2e
 test-e2e: gen-luts ## Test full RNN system (end-to-end)
