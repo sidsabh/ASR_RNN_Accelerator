@@ -22,8 +22,8 @@ def gen_lut(func, filename, width=8, frac_bits=5, out_frac_bits=7, signed_out=Fa
 
             # Quantize output
             # Output format specified by out_frac_bits:
-            # Sigmoid: Q0.7 -> scale 128. Range 0..127.
-            # Tanh: Q1.6 (signed) -> scale 64. Range -64..63.
+            # Sigmoid: Q0.8 -> scale 256. Range 0..255.
+            # Tanh: Q1.7 (signed) -> scale 128. Range -128..127.
 
             if signed_out:
                 scale = 2**out_frac_bits
@@ -41,9 +41,9 @@ def gen_lut(func, filename, width=8, frac_bits=5, out_frac_bits=7, signed_out=Fa
 
 if __name__ == "__main__":
     os.makedirs("rtl/data", exist_ok=True)
-    # Sigmoid: Input Q3.5 (signed), Output Q0.7 (unsigned)
+    # Sigmoid: Input Q3.5 (signed), Output Q0.8 (unsigned)
     # Input range -4 to 4.
-    gen_lut(sigmoid, "rtl/data/sigmoid.hex", width=8, frac_bits=5, out_frac_bits=7, signed_out=False)
+    gen_lut(sigmoid, "rtl/data/sigmoid.hex", width=8, frac_bits=5, out_frac_bits=8, signed_out=False)
 
-    # Tanh: Input Q3.5 (signed), Output Q1.6 (signed)
-    gen_lut(tanh, "rtl/data/tanh.hex", width=8, frac_bits=5, out_frac_bits=6, signed_out=True)
+    # Tanh: Input Q3.5 (signed), Output Q1.7 (signed)
+    gen_lut(tanh, "rtl/data/tanh.hex", width=8, frac_bits=5, out_frac_bits=7, signed_out=True)
