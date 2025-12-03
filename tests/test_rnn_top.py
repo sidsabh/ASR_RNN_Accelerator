@@ -40,7 +40,11 @@ def to_signed(val, bits):
 async def test_rnn_top_small(dut):
     """Run one LSTM step and compare to Python reference (small dims)."""
 
-    # Match RTL defaults: INPUT_SIZE=4, HIDDEN_SIZE=4, N_PE=2
+    # Only meaningful when DUT is built with small params; otherwise skip
+    if int(dut.INPUT_SIZE) != 4 or int(dut.HIDDEN_SIZE) != 4:
+        dut._log.info("Skipping small test because DUT params are not 4x4")
+        return
+
     INPUT_SIZE = 4
     HIDDEN_SIZE = 4
 
@@ -138,3 +142,102 @@ async def test_rnn_top_small(dut):
     assert np.array_equal(c_hw, c_exp), f"c mismatch: HW={c_hw}, REF={c_exp}"
 
     dut._log.info("✓ rnn_top small test passed (bit-exact)")
+
+
+@cocotb.test()
+async def test_rnn_top_large(dut):
+    """Run one LSTM step at 123x256 dims to match paper (may be slow)."""
+
+    INPUT_SIZE = 123
+    HIDDEN_SIZE = 256
+
+    clock = Clock(dut.clk, 10, units="ns")
+    cocotb.start_soon(clock.start())
+
+    # Reset
+    dut.rst_n.value = 0
+    dut.start.value = 0
+    dut.load_en.value = 0
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+    dut.rst_n.value = 1
+    await RisingEdge(dut.clk)
+
+    # Reference model with small weights to avoid saturation
+    np.random.seed(321)
+    lstm_ref = LSTMReference(INPUT_SIZE, HIDDEN_SIZE)
+    for g in ['i', 'f', 'o', 'g']:
+        # scale down weights to keep products small
+        lstm_ref.W_ih[g] *= 0.25
+        lstm_ref.W_hh[g] *= 0.25
+    lstm_ref.quantize_weights()
+
+    # Random inputs
+    x_float = np.random.randn(INPUT_SIZE) * 0.2
+    h_prev_float = np.random.randn(HIDDEN_SIZE) * 0.2
+    c_prev_float = np.random.randn(HIDDEN_SIZE) * 0.2
+
+    x_q = float_to_fixed(x_float, Q3_5).astype(np.int8)
+    h_prev_q = float_to_fixed(h_prev_float, Q3_5).astype(np.int8)
+    c_prev_q = float_to_fixed(c_prev_float, Q6_10).astype(np.int16)
+
+    # Expected outputs
+    h_exp, c_exp = lstm_ref.forward(x_q, h_prev_q, c_prev_q)
+
+    gate_names = ['i', 'f', 'o', 'g']
+
+    async def write_weight(g_idx, is_h, is_bias, row, col, data):
+        dut.load_gate.value = g_idx
+        dut.load_is_h.value = 1 if is_h else 0
+        dut.load_is_bias.value = 1 if is_bias else 0
+        dut.load_row.value = row
+        dut.load_col.value = col
+        dut.load_data.value = to_unsigned(data, 8)
+        dut.load_en.value = 1
+        await RisingEdge(dut.clk)
+        dut.load_en.value = 0
+        await RisingEdge(dut.clk)
+
+    # Load weights/bias (this is large and slow but needed for exactness)
+    for g_idx, g_name in enumerate(gate_names):
+        W_ih = lstm_ref.W_ih_q[g_name]
+        W_hh = lstm_ref.W_hh_q[g_name]
+        b_q  = lstm_ref.bias_q[g_name]
+
+        for r in range(HIDDEN_SIZE):
+            await write_weight(g_idx, False, True, r, 0, int(b_q[r]))
+            for c in range(INPUT_SIZE):
+                await write_weight(g_idx, False, False, r, c, int(W_ih[r, c]))
+            for c in range(HIDDEN_SIZE):
+                await write_weight(g_idx, True, False, r, c, int(W_hh[r, c]))
+
+    # Drive vectors
+    for i in range(INPUT_SIZE):
+        dut.x_vec[i].value = to_unsigned(x_q[i], 8)
+    for i in range(HIDDEN_SIZE):
+        dut.h_prev[i].value = to_unsigned(h_prev_q[i], 8)
+        dut.c_prev[i].value = to_unsigned(c_prev_q[i], 16)
+
+    # Start
+    dut.start.value = 1
+    await RisingEdge(dut.clk)
+    dut.start.value = 0
+
+    # Wait for done (allow plenty of cycles)
+    for _ in range(500000):  # generous for large dims
+        await RisingEdge(dut.clk)
+        if dut.done.value:
+            break
+    else:
+        assert False, "Timeout waiting for done on large test"
+
+    # Read outputs
+    h_hw = np.zeros(HIDDEN_SIZE, dtype=np.int8)
+    c_hw = np.zeros(HIDDEN_SIZE, dtype=np.int16)
+    for i in range(HIDDEN_SIZE):
+        h_hw[i] = to_signed(int(dut.h_out[i].value), 8)
+        c_hw[i] = to_signed(int(dut.c_out[i].value), 16)
+
+    dut._log.info("Large test complete")
+    assert np.array_equal(h_hw, h_exp), "h mismatch (large)"
+    assert np.array_equal(c_hw, c_exp), "c mismatch (large)"
