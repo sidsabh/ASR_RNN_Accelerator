@@ -52,3 +52,5 @@ Thumbs.db
 .vscode/
 .idea/
 *.code-workspace
+# Legacy planning documents (keep local only)
+*.md
