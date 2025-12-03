@@ -148,6 +148,11 @@ async def test_rnn_top_small(dut):
 async def test_rnn_top_large(dut):
     """Run one LSTM step at 123x256 dims to match paper (may be slow)."""
 
+    # Only meaningful when DUT is built with large params; otherwise skip
+    if int(dut.INPUT_SIZE) != 123 or int(dut.HIDDEN_SIZE) != 256:
+        dut._log.info("Skipping large test because DUT params are not 123x256")
+        return
+
     INPUT_SIZE = 123
     HIDDEN_SIZE = 256
 
