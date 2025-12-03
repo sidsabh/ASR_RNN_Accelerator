@@ -1,40 +1,103 @@
-module pe #(
-    parameter int W_WEIGHT = 6,
-    parameter int W_DATA = 8,
-    parameter int W_ACC = 16
-)(
-    input  logic                       clk,
-    input  logic                       rst_n,
-    input  logic signed [W_WEIGHT-1:0] weight,
-    input  logic signed [W_DATA-1:0]   data_in,
-    input  logic signed [W_ACC-1:0]    bias,
-    input  logic                       load_bias, // If 1, acc <= bias + prod. If 0, acc <= acc + prod.
-    input  logic                       en,        // Enable MAC operation
-    output logic signed [W_ACC-1:0]    data_out
+`include "types.svh"
+
+//==============================================================================
+// Processing Element (PE)
+//==============================================================================
+//
+// Performs one multiply-accumulate (MAC) operation per cycle:
+//   acc_out = acc_in + (weight × data)
+//
+// Arithmetic:
+//   - weight (Q3.5) × data (Q3.5) → product (Q6.10, 16-bit)
+//   - product sign-extended to Q22.10 (32-bit)
+//   - accumulated in Q22.10 format
+//
+// Usage:
+//   - Assert 'clear' to reset accumulator to 0
+//   - Each cycle: provide weight, data, and previous acc value
+//   - Output: new accumulator value
+//
+//==============================================================================
+
+module pe (
+    input  logic     clk,
+    input  logic     rst_n,
+
+    // Control
+    input  logic     enable,     // Enable MAC operation
+    input  logic     clear,      // Clear accumulator (synchronous)
+
+    // Data inputs
+    input  weight_t  weight,     // Q3.5 weight
+    input  act_t     data,       // Q3.5 activation
+
+    // Accumulator (Q22.10)
+    output acc_t     acc_out     // Accumulated result
 );
 
-    logic signed [W_ACC-1:0] acc;
-    logic signed [W_WEIGHT+W_DATA-1:0] prod;
+    //==========================================================================
+    // Internal Signals
+    //==========================================================================
 
-    // Multiplication
-    assign prod = weight * data_in;
+    // Product: Q3.5 × Q3.5 = Q6.10 (16-bit)
+    logic signed [15:0] product_q6_10;
 
+    // Product extended to Q22.10 (32-bit)
+    logic signed [31:0] product_q22_10;
 
-    // Accumulation
+    // Accumulator register
+    acc_t acc_reg;
+
+    //==========================================================================
+    // Multiply
+    //==========================================================================
+
+    // Q3.5 × Q3.5 → Q6.10
+    // Both inputs are 8-bit signed, product is 16-bit signed
+    // Fractional bits: 5 + 5 = 10 ✓
+    assign product_q6_10 = weight * data;
+
+    //==========================================================================
+    // Format Conversion: Q6.10 → Q22.10
+    //==========================================================================
+
+    // Sign-extend 16-bit Q6.10 to 32-bit Q22.10
+    // Both have 10 fractional bits, so just sign-extend the upper bits
+    assign product_q22_10 = {{16{product_q6_10[15]}}, product_q6_10};
+
+    //==========================================================================
+    // Accumulate
+    //==========================================================================
+
     always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
-            acc <= '0;
-        end else if (en) begin
-            if (load_bias) begin
-                // PURE bias load – ignore prod entirely
-                acc <= bias;
-            end else begin
-                acc <= acc + (W_ACC'(prod));
-            end
+        if (!rst_n) begin
+            acc_reg <= '0;
+        end else if (clear) begin
+            acc_reg <= '0;
+        end else if (enable) begin
+            acc_reg <= acc_reg + product_q22_10;
         end
+        // else: hold current value
     end
 
+    // Output
+    assign acc_out = acc_reg;
 
-    assign data_out = acc;
+    //==========================================================================
+    // Assertions (for simulation)
+    //==========================================================================
+
+    `ifdef SIMULATION
+        // Check for overflow (shouldn't happen with Q22.10 for 379 MACs)
+        always_ff @(posedge clk) begin
+            if (enable && !clear) begin
+                // Detect potential overflow by checking sign change
+                if (product_q22_10[31] == acc_reg[31] &&
+                    (acc_reg + product_q22_10)[31] != acc_reg[31]) begin
+                    $warning("PE accumulator overflow detected at time %t", $time);
+                end
+            end
+        end
+    `endif
 
 endmodule

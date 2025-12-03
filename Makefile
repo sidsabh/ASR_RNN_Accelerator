@@ -5,17 +5,17 @@
 # for the FPGA-based RNN accelerator modules.
 #
 # Prerequisites:
-#   - Python virtual environment with cocotb installed (.venv/)
-#   - Verilator simulator
+#   - Python virtual environment with cocotb installed (.venv/)
+#   - Verilator simulator
 #
 # Quick Start:
-#   make test-all          # Run all tests
-#   make test-pe           # Test Processing Element
-#   make test-pe-array     # Test PE Array
-#   make test-epu          # Test LSTM EPU
-#   make test-e2e          # Test full system integration
-#   make gen-luts          # Generate LUT hex files
-#   make clean             # Clean build artifacts
+#   make test-all          # Run all tests
+#   make test-pe           # Test Processing Element
+#   make test-pe-array     # Test PE Array
+#   make test-epu          # Test LSTM EPU
+#   make test-e2e          # Test full system integration
+#   make gen-luts          # Generate LUT hex files
+#   make clean             # Clean build artifacts
 # ============================================================================
 
 # Environment setup
@@ -31,21 +31,32 @@ WAVES ?= 1
 # Common RTL paths
 RTL_DIR := rtl
 TEST_DIR := tests
+# Note: This list of RTL files is used by the test-e2e target
 RTL_CORE := $(RTL_DIR)/pe.sv $(RTL_DIR)/pe_array.sv $(RTL_DIR)/lstm_epu.sv $(RTL_DIR)/lut.sv
 
+
+# Ensure Verilator can find SystemVerilog includes like types.svh
+export EXTRA_ARGS += -I$(RTL_DIR)
+
+# --- FIXES FOR COCOTB/VERILATOR COMPATIBILITY ---
+EXTRA_LD_FLAGS ?= -L$(VERILATOR_ROOT)/share/verilator/include -lvpi
+SIM_TOPLEVEL_TARGET = Vtop
+
 # ============================================================================
-# Test Targets
+# Test Targets (Reverted and Fixed)
 # ============================================================================
 
 .PHONY: test-all
-test-all: gen-luts test-pe test-pe-array test-epu test-e2e test-ref
+test-all: gen-luts test-pe test-pe-array test-lut test-epu test-e2e test-ref
 	@echo "✅ All tests completed"
 
 .PHONY: test-pe
 test-pe: ## Test Processing Element (MAC operation)
 	@echo "Testing Processing Element..."
 	@$(MAKE) sim COCOTB_TEST_MODULES=tests.test_pe TOPLEVEL=pe \
-		VERILOG_SOURCES="$(RTL_DIR)/pe.sv"
+		VERILOG_SOURCES="$(RTL_DIR)/pe.sv" \
+		# FIX: Use VERILATOR_INCLUDE_DIRS instead of COMPILE_ARGS
+		VERILATOR_INCLUDE_DIRS="$(RTL_DIR)"
 
 .PHONY: test-pe-array
 test-pe-array: ## Test PE Array (parallel MACs)
@@ -53,11 +64,38 @@ test-pe-array: ## Test PE Array (parallel MACs)
 	@$(MAKE) sim COCOTB_TEST_MODULES=tests.test_pe_array TOPLEVEL=pe_array \
 		VERILOG_SOURCES="$(RTL_DIR)/pe.sv $(RTL_DIR)/pe_array.sv"
 
+.PHONY: test-lut
+test-lut: gen-luts test-lut-sigmoid test-lut-tanh ## Test both LUT modules
+
+.PHONY: test-lut-sigmoid
+test-lut-sigmoid: gen-luts clean-sim ## Test Sigmoid LUT
+	@echo "Testing Sigmoid LUT..."
+	@$(MAKE) sim COCOTB_TEST_MODULES=tests.test_lut TOPLEVEL=sigmoid_lut \
+		COCOTB_TESTCASE="test_sigmoid.*" \
+		VERILOG_SOURCES="$(RTL_DIR)/lut.sv"
+
+.PHONY: test-lut-tanh
+test-lut-tanh: gen-luts clean-sim ## Test Tanh LUT
+	@echo "Testing Tanh LUT..."
+	@$(MAKE) sim COCOTB_TEST_MODULES=tests.test_lut TOPLEVEL=tanh_lut \
+		COCOTB_TESTCASE="test_tanh.*" \
+		VERILOG_SOURCES="$(RTL_DIR)/lut.sv"
+
+.PHONY: clean-sim
+clean-sim:
+	@rm -rf sim_build/
+
 .PHONY: test-epu
-test-epu: gen-luts ## Test LSTM EPU (activation functions)
+test-epu: gen-luts ## Test LSTM EPU (element-wise operations)
 	@echo "Testing LSTM EPU..."
 	@$(MAKE) sim COCOTB_TEST_MODULES=tests.test_lstm_epu TOPLEVEL=lstm_epu \
-		VERILOG_SOURCES="$(RTL_DIR)/lstm_epu.sv $(RTL_DIR)/lut.sv"
+		VERILOG_SOURCES="$(RTL_DIR)/lut.sv $(RTL_DIR)/lstm_epu.sv"
+
+.PHONY: test-lstm-cell
+test-lstm-cell: gen-luts ## Test LSTM Cell (end-to-end)
+	@echo "Testing LSTM Cell..."
+	@$(MAKE) sim COCOTB_TEST_MODULES=tests.test_lstm_cell TOPLEVEL=lstm_cell \
+		VERILOG_SOURCES="$(RTL_DIR)/lut.sv $(RTL_DIR)/lstm_epu.sv $(RTL_DIR)/lstm_cell.sv"
 
 .PHONY: test-e2e
 test-e2e: gen-luts ## Test full RNN system (end-to-end)
@@ -91,11 +129,21 @@ clean:: ## Clean build artifacts
 help: ## Show this help message
 	@echo "Available targets:"
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
-		awk 'BEGIN {FS = ":.*?## "}; {printf "  %-20s %s\n", $$1, $$2}'
+		awk 'BEGIN {FS = ":.*?## "}; {printf "  %-20s %s\n", $$1, $$2}'
 
 # ============================================================================
 # Internal Targets (used by cocotb)
 # ============================================================================
+
+# --- FIXES FOR COCOTB/VERILATOR COMPATIBILITY ---
+# 1. FIX LINKER ERROR: Explicitly link the VPI library (libvpi.a)
+#    Required due to recent changes in how cocotb/Verilator handle VPI linking.
+EXTRA_LD_FLAGS ?= -L$(VERILATOR_ROOT)/share/verilator/include -lvpi
+
+# 2. FIX Vtop.mk ERROR: Explicitly set the name of the final target Verilator should build.
+#    The cocotb makefiles often expect 'Vtop' regardless of the actual TOPLEVEL module name.
+SIM_TOPLEVEL_TARGET = Vtop
+# --- END FIXES ---
 
 # Legacy target for backward compatibility
 TOPLEVEL = dot_scalar_wrapper
