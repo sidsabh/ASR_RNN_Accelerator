@@ -49,10 +49,11 @@ module rnn_top #(
 
     //--------------------------------------------------------------------------
     // Memories for weights and biases
+    // Use BRAM instead of registers to avoid Vivado's 1Mbit register limit
     //--------------------------------------------------------------------------
-    weight_t W_x   [N_GATES][HIDDEN_SIZE][INPUT_SIZE];
-    weight_t W_h   [N_GATES][HIDDEN_SIZE][HIDDEN_SIZE];
-    weight_t bias  [N_GATES][HIDDEN_SIZE];
+    (* ram_style = "block" *) weight_t W_x   [N_GATES][HIDDEN_SIZE][INPUT_SIZE];
+    (* ram_style = "block" *) weight_t W_h   [N_GATES][HIDDEN_SIZE][HIDDEN_SIZE];
+    (* ram_style = "block" *) weight_t bias  [N_GATES][HIDDEN_SIZE];
 
     // Load interface
     integer lg, lr, lc;
