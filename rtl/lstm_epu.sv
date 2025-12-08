@@ -71,8 +71,19 @@ module lstm_epu (
 
     function automatic logic signed [7:0] q22_10_to_q3_5(logic signed [31:0] val);
         logic signed [31:0] rounded;
+        logic signed [31:0] shifted;
+        
         rounded = val + 16;  // Add 0.5 LSB for rounding (2^4 = 16)
-        return rounded[12:5];  // Extract bits [12:5] for Q3.5
+        shifted = rounded >>> 5; // Arithmetic shift right
+        
+        // Saturate to 8-bit signed range [-128, 127]
+        if (shifted > 127) begin
+            return 8'sd127;
+        end else if (shifted < -128) begin
+            return -8'sd128; // 0x80
+        end else begin
+            return shifted[7:0];
+        end
     endfunction
 
     assign pe_i_q3_5 = q22_10_to_q3_5(pe_i);

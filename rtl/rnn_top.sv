@@ -140,9 +140,7 @@ module rnn_top #(
         CLEAR_ACC,
         MVM_X,
         MVM_H,
-        WAIT_FOR_ACC,  // **FIX: Added state to wait one cycle for PE accumulator to settle**
         CAPTURE,
-        NEXT_GATE,
         STREAM,
         DONE_STATE
     } state_t;
@@ -239,15 +237,12 @@ module rnn_top #(
 
             MVM_H: begin
                 if (h_idx == HIDDEN_SIZE-1) begin
-                    state_n = WAIT_FOR_ACC;
+                    state_n = CAPTURE;
                 end else begin
                     h_idx_n = h_idx + 1;
                 end
             end
 
-            WAIT_FOR_ACC: begin
-                state_n = CAPTURE;
-            end
 
             CAPTURE: begin
                 if (final_block) begin

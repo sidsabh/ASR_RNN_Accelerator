@@ -141,7 +141,7 @@ async def test_rnn_top_small(dut):
     assert np.array_equal(h_hw, h_exp), f"h mismatch: HW={h_hw}, REF={h_exp}"
     assert np.array_equal(c_hw, c_exp), f"c mismatch: HW={c_hw}, REF={c_exp}"
 
-    dut._log.info("✓ rnn_top small test passed (bit-exact)")
+    dut._log.info("rnn_top small test passed (bit-exact)")
 
 
 @cocotb.test()
@@ -248,25 +248,38 @@ async def test_rnn_top_large(dut):
     assert np.array_equal(c_hw, c_exp), "c mismatch (large)"
 
 
+
+
 @cocotb.test()
 async def test_rnn_top_real_weights(dut):
-    """Run LSTM step with real weights from data/lstm_layer0 or am_epoch20.pt."""
+    """
+    Run LSTM with real FP32 weights from am_fp32_weights.
     
-    # Check for text weights directory
-    text_weights_dir = os.path.join(os.path.dirname(__file__), '../data/lstm_layer0')
+    Tests all 10 examples from lstm_input_output directory and
+    verifies bit-exact match with reference model. Measures cycle
+    counts for performance analysis.
+    """
     
-    use_text_weights = os.path.exists(text_weights_dir) and os.path.isdir(text_weights_dir)
+    # Check for FP32 weights directory
+    weights_dir = os.path.join(os.path.dirname(__file__), '../data/am_fp32_weights')
+    data_dir = os.path.join(os.path.dirname(__file__), '../data/lstm_input_output')
     
-    if not use_text_weights:
-        dut._log.info(f"Skipping real weights test: neither {text_weights_dir} found")
+    if not os.path.exists(weights_dir):
+        dut._log.info(f"Skipping test: weights directory not found: {weights_dir}")
+        return
+    
+    if not os.path.exists(data_dir):
+        dut._log.info(f"Skipping test: test data directory not found: {data_dir}")
         return
 
     INPUT_SIZE = 123
     HIDDEN_SIZE = 256
+    LAYER_IDX = 0  # Test layer 0
     
     # Check DUT dims
     if int(dut.INPUT_SIZE) != INPUT_SIZE or int(dut.HIDDEN_SIZE) != HIDDEN_SIZE:
-        dut._log.info("Skipping real weights test because DUT params are not 123x256")
+        dut._log.info(f"Skipping test: DUT has INPUT_SIZE={int(dut.INPUT_SIZE)}, "
+                      f"HIDDEN_SIZE={int(dut.HIDDEN_SIZE)}, expected {INPUT_SIZE}x{HIDDEN_SIZE}")
         return
 
     clock = Clock(dut.clk, 10, units="ns")
@@ -281,29 +294,40 @@ async def test_rnn_top_real_weights(dut):
     dut.rst_n.value = 1
     await RisingEdge(dut.clk)
     
-    # Initialize reference with real weights
+    # Initialize reference with FP32 weights
+    dut._log.info(f"Initializing reference model for layer {LAYER_IDX}...")
     lstm_ref = LSTMReference(INPUT_SIZE, HIDDEN_SIZE)
+    lstm_ref.load_fp32_weights(LAYER_IDX, weights_dir)
     
-    if use_text_weights:
-        dut._log.info(f"Loading weights from directory: {text_weights_dir}")
-        lstm_ref.load_text_weights(text_weights_dir)
-    
-    # Random inputs (or we could load inputs too if available, but random is fine for checking equivalence)
-    np.random.seed(42)
-    x_float = np.random.randn(INPUT_SIZE) * 0.5
-    h_prev_float = np.random.randn(HIDDEN_SIZE) * 0.5
-    c_prev_float = np.random.randn(HIDDEN_SIZE) * 0.5
-    
-    x_q = float_to_fixed(x_float, Q3_5).astype(np.int8)
-    h_prev_q = float_to_fixed(h_prev_float, Q3_5).astype(np.int8)
-    c_prev_q = float_to_fixed(c_prev_float, Q6_10).astype(np.int16)
-    
-    # Expected outputs
-    h_exp, c_exp = lstm_ref.forward(x_q, h_prev_q, c_prev_q)
+    # Helper function to load test data
+    def load_test_example(example_idx):
+        """Load test inputs and outputs for given example."""
+        x_fp32 = np.loadtxt(
+            os.path.join(data_dir, f"{LAYER_IDX}_x_in_{example_idx}.txt"),
+            dtype=np.float32
+        )
+        h_in_fp32 = np.loadtxt(
+            os.path.join(data_dir, f"{LAYER_IDX}_h_in_{example_idx}.txt"),
+            dtype=np.float32
+        )
+        c_in_fp32 = np.loadtxt(
+            os.path.join(data_dir, f"{LAYER_IDX}_c_in_{example_idx}.txt"),
+            dtype=np.float32
+        )
+        h_out_fp32 = np.loadtxt(
+            os.path.join(data_dir, f"{LAYER_IDX}_h_out_{example_idx}.txt"),
+            dtype=np.float32
+        )
+        c_out_fp32 = np.loadtxt(
+            os.path.join(data_dir, f"{LAYER_IDX}_c_out_{example_idx}.txt"),
+            dtype=np.float32
+        )
+        return x_fp32, h_in_fp32, c_in_fp32, h_out_fp32, c_out_fp32
     
     gate_names = ['i', 'f', 'o', 'g']
 
     async def write_weight(g_idx, is_h, is_bias, row, col, data):
+        """Write a single weight value to DUT."""
         dut.load_gate.value = g_idx
         dut.load_is_h.value = 1 if is_h else 0
         dut.load_is_bias.value = 1 if is_bias else 0
@@ -315,61 +339,131 @@ async def test_rnn_top_real_weights(dut):
         dut.load_en.value = 0
         await RisingEdge(dut.clk)
 
-    # Load weights/bias
-    dut._log.info("Loading weights into DUT (this may take a while)...")
+    # Load weights into DUT (this is slow but only done once)
+    dut._log.info("Loading weights into DUT (this will take a while)...")
+    weight_load_start = cocotb.utils.get_sim_time('ns')
+    
     for g_idx, g_name in enumerate(gate_names):
         W_ih = lstm_ref.W_ih_q[g_name]
         W_hh = lstm_ref.W_hh_q[g_name]
         b_q  = lstm_ref.bias_q[g_name]
 
         for r in range(HIDDEN_SIZE):
+            # Load bias
             await write_weight(g_idx, False, True, r, 0, int(b_q[r]))
+            # Load W_ih (input weights)
             for c in range(INPUT_SIZE):
                 await write_weight(g_idx, False, False, r, c, int(W_ih[r, c]))
+            # Load W_hh (hidden weights)
             for c in range(HIDDEN_SIZE):
                 await write_weight(g_idx, True, False, r, c, int(W_hh[r, c]))
 
-    dut._log.info("Weights loaded. Starting execution...")
+    weight_load_end = cocotb.utils.get_sim_time('ns')
+    weight_load_time_ns = weight_load_end - weight_load_start
+    dut._log.info(f"Weights loaded in {weight_load_time_ns:,} ns")
 
-    # Drive vectors
-    for i in range(INPUT_SIZE):
-        dut.x_vec[i].value = to_unsigned(x_q[i], 8)
-    for i in range(HIDDEN_SIZE):
-        dut.h_prev[i].value = to_unsigned(h_prev_q[i], 8)
-        dut.c_prev[i].value = to_unsigned(c_prev_q[i], 16)
+    # Run all 10 test examples
+    num_examples = 10
+    results = []
+    
+    dut._log.info(f"\nRunning {num_examples} test examples...")
+    
+    for example_idx in range(num_examples):
+        dut._log.info(f"\n{'='*60}")
+        dut._log.info(f"Example {example_idx}")
+        dut._log.info(f"{'='*60}")
+        
+        # Load test data
+        x_fp32, h_in_fp32, c_in_fp32, h_out_fp32_expected, c_out_fp32_expected = \
+            load_test_example(example_idx)
+        
+        # Quantize inputs
+        x_q = float_to_fixed(x_fp32, Q3_5).astype(np.int8)
+        h_prev_q = float_to_fixed(h_in_fp32, Q3_5).astype(np.int8)
+        c_prev_q = float_to_fixed(c_in_fp32, Q6_10).astype(np.int16)
+        
+        # Get expected outputs from reference model
+        h_exp, c_exp = lstm_ref.forward(x_q, h_prev_q, c_prev_q)
+        
+        # Drive input vectors
+        for i in range(INPUT_SIZE):
+            dut.x_vec[i].value = to_unsigned(x_q[i], 8)
+        for i in range(HIDDEN_SIZE):
+            dut.h_prev[i].value = to_unsigned(h_prev_q[i], 8)
+            dut.c_prev[i].value = to_unsigned(c_prev_q[i], 16)
 
-    # Start
-    dut.start.value = 1
-    await RisingEdge(dut.clk)
-    dut.start.value = 0
-
-    # Wait for done
-    for _ in range(1000000):  # Generous timeout
+        # Start computation and measure cycles
+        cycle_start = 0
+        dut.start.value = 1
         await RisingEdge(dut.clk)
-        if dut.done.value:
-            break
-    else:
-        assert False, "Timeout waiting for done"
+        cycle_start = 1
+        dut.start.value = 0
 
-    # Read outputs
-    h_hw = np.zeros(HIDDEN_SIZE, dtype=np.int8)
-    c_hw = np.zeros(HIDDEN_SIZE, dtype=np.int16)
-    for i in range(HIDDEN_SIZE):
-        h_hw[i] = to_signed(int(dut.h_out[i].value), 8)
-        c_hw[i] = to_signed(int(dut.c_out[i].value), 16)
+        # Wait for done
+        cycle_count = cycle_start
+        timeout = 1000000
+        for _ in range(timeout):
+            await RisingEdge(dut.clk)
+            cycle_count += 1
+            if dut.done.value:
+                break
+        else:
+            assert False, f"Timeout waiting for done on example {example_idx}"
 
-    dut._log.info("Real weights test complete")
-    
-    # Check for mismatches
-    h_diff = np.abs(h_hw - h_exp)
-    c_diff = np.abs(c_hw - c_exp)
-    
-    if np.any(h_diff > 0) or np.any(c_diff > 0):
-        dut._log.error(f"Max h diff: {np.max(h_diff)}")
-        dut._log.error(f"Max c diff: {np.max(c_diff)}")
-        dut._log.error(f"h_hw sample: {h_hw[:10]}")
-        dut._log.error(f"h_exp sample: {h_exp[:10]}")
-    
-    assert np.array_equal(h_hw, h_exp), "h mismatch with real weights"
-    assert np.array_equal(c_hw, c_exp), "c mismatch with real weights"
+        dut._log.info(f"  Computation complete in {cycle_count} cycles")
 
+        # Read outputs
+        h_hw = np.zeros(HIDDEN_SIZE, dtype=np.int8)
+        c_hw = np.zeros(HIDDEN_SIZE, dtype=np.int16)
+        for i in range(HIDDEN_SIZE):
+            h_hw[i] = to_signed(int(dut.h_out[i].value), 8)
+            c_hw[i] = to_signed(int(dut.c_out[i].value), 16)
+
+        # Compare with reference
+        h_match = np.array_equal(h_hw, h_exp)
+        c_match = np.array_equal(c_hw, c_exp)
+        
+        if h_match and c_match:
+            dut._log.info(f"  Bit-exact match with reference model")
+        else:
+            h_diff = np.abs(h_hw.astype(np.int32) - h_exp.astype(np.int32))
+            c_diff = np.abs(c_hw.astype(np.int32) - c_exp.astype(np.int32))
+            dut._log.error(f"  ✗ MISMATCH!")
+            
+            # Print h mismatches
+            h_err_indices = np.where(h_diff > 0)[0]
+            dut._log.error(f"    h: {len(h_err_indices)} errors, max_diff={np.max(h_diff)}")
+            for idx in h_err_indices:
+                dut._log.error(f"      h[{idx}]: HW={h_hw[idx]}, REF={h_exp[idx]}, Diff={h_diff[idx]}")
+                
+            # Print c mismatches
+            c_err_indices = np.where(c_diff > 0)[0]
+            dut._log.error(f"    c: {len(c_err_indices)} errors, max_diff={np.max(c_diff)}")
+            for idx in c_err_indices:
+                dut._log.error(f"      c[{idx}]: HW={c_hw[idx]}, REF={c_exp[idx]}, Diff={c_diff[idx]}")
+        
+        results.append({
+            'example': example_idx,
+            'cycles': cycle_count,
+            'h_match': h_match,
+            'c_match': c_match
+        })
+        
+        # Assert on first failure
+        assert h_match, f"Example {example_idx}: h output mismatch"
+        assert c_match, f"Example {example_idx}: c output mismatch"
+
+    # Summary
+    dut._log.info(f"\n{'='*60}")
+    dut._log.info("TEST SUMMARY")
+    dut._log.info(f"{'='*60}")
+    dut._log.info(f"Total examples: {num_examples}")
+    dut._log.info(f"All passed: {all(r['h_match'] and r['c_match'] for r in results)}")
+    
+    cycle_counts = [r['cycles'] for r in results]
+    dut._log.info(f"\nCycle Counts:")
+    dut._log.info(f"  Min:  {min(cycle_counts):,} cycles")
+    dut._log.info(f"  Max:  {max(cycle_counts):,} cycles")
+    dut._log.info(f"  Mean: {np.mean(cycle_counts):,.1f} cycles")
+    
+    dut._log.info(f"\nALL {num_examples} TESTS PASSED - Bit-exact match!")

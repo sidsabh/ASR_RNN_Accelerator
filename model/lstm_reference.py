@@ -161,6 +161,118 @@ class LSTMReference:
         self.quantize_weights()
         print(f"Successfully loaded and quantized weights from {filepath}")
 
+    def load_fp32_weights(self, layer_idx, weights_dir):
+        """
+        Load FP32 weights from am_fp32_weights directory and quantize to Q3.5.
+        
+        Args:
+            layer_idx: Layer index (0, 1, or 2)
+            weights_dir: Path to directory containing weight files
+            
+        Expected files:
+            W_x{gate}_{layer}.txt  - Input weights in FP32 format
+            W_h{gate}_{layer}.txt  - Hidden weights in FP32 format
+            b_{gate}_{layer}.txt   - Bias in FP32 format
+            where gate in {f, i, o, c}
+            
+        Gate mapping:
+            File 'f' → Model 'f' (forget gate)
+            File 'i' → Model 'i' (input gate)
+            File 'o' → Model 'o' (output gate)
+            File 'c' → Model 'g' (cell/candidate gate)
+        """
+        import os
+        
+        print(f"Loading FP32 weights for layer {layer_idx} from {weights_dir}...")
+        
+        # Map file gate names to model gate names
+        gate_map = {
+            'f': 'f',  # forget
+            'i': 'i',  # input
+            'o': 'o',  # output
+            'c': 'g'   # cell/candidate (c in file, g in model)
+        }
+        
+        self.W_ih_q = {}
+        self.W_hh_q = {}
+        self.bias_q = {}
+        
+        # Determine expected dimensions based on layer
+        if layer_idx == 0:
+            expected_wx_size = self.input_size * self.hidden_size  # 123 * 256
+        else:
+            expected_wx_size = self.hidden_size * self.hidden_size  # 256 * 256
+        expected_wh_size = self.hidden_size * self.hidden_size  # 256 * 256
+        expected_b_size = self.hidden_size  # 256
+        
+        for file_gate, model_gate in gate_map.items():
+            try:
+                # Load W_x (input-to-hidden weights)
+                wx_path = os.path.join(weights_dir, f"W_x{file_gate}_{layer_idx}.txt")
+                if not os.path.exists(wx_path):
+                    raise FileNotFoundError(f"Weight file not found: {wx_path}")
+                
+                wx_fp32 = np.loadtxt(wx_path, dtype=np.float32)
+                
+                if wx_fp32.size != expected_wx_size:
+                    raise ValueError(
+                        f"{wx_path}: Expected {expected_wx_size} values, got {wx_fp32.size}"
+                    )
+                
+                # Quantize to Q3.5 and reshape
+                if layer_idx == 0:
+                    wx_shape = (self.hidden_size, self.input_size)
+                else:
+                    wx_shape = (self.hidden_size, self.hidden_size)
+                    
+                self.W_ih_q[model_gate] = float_to_fixed(wx_fp32, Q3_5, np.int8).reshape(wx_shape)
+                
+                # Load W_h (hidden-to-hidden weights)
+                wh_path = os.path.join(weights_dir, f"W_h{file_gate}_{layer_idx}.txt")
+                wh_fp32 = np.loadtxt(wh_path, dtype=np.float32)
+                
+                if wh_fp32.size != expected_wh_size:
+                    raise ValueError(
+                        f"{wh_path}: Expected {expected_wh_size} values, got {wh_fp32.size}"
+                    )
+                
+                self.W_hh_q[model_gate] = float_to_fixed(
+                    wh_fp32, Q3_5, np.int8
+                ).reshape(self.hidden_size, self.hidden_size)
+                
+                # Load bias
+                b_path = os.path.join(weights_dir, f"b_{file_gate}_{layer_idx}.txt")
+                b_fp32 = np.loadtxt(b_path, dtype=np.float32)
+                
+                if b_fp32.size != expected_b_size:
+                    raise ValueError(
+                        f"{b_path}: Expected {expected_b_size} values, got {b_fp32.size}"
+                    )
+                
+                self.bias_q[model_gate] = float_to_fixed(b_fp32, Q3_5, np.int8)
+                
+                # Log statistics for verification
+                print(f"  Gate '{file_gate}' → '{model_gate}':")
+                print(f"    W_x: shape={self.W_ih_q[model_gate].shape}, "
+                      f"range=[{wx_fp32.min():.4f}, {wx_fp32.max():.4f}]")
+                print(f"    W_h: shape={self.W_hh_q[model_gate].shape}, "
+                      f"range=[{wh_fp32.min():.4f}, {wh_fp32.max():.4f}]")
+                print(f"    b:   shape={self.bias_q[model_gate].shape}, "
+                      f"range=[{b_fp32.min():.4f}, {b_fp32.max():.4f}]")
+                
+            except Exception as e:
+                print(f"Error loading weights for gate '{file_gate}': {e}")
+                import traceback
+                traceback.print_exc()
+                raise
+        
+        # Store float versions for inspection/debugging
+        self.W_ih = {g: fixed_to_float(w, Q3_5) for g, w in self.W_ih_q.items()}
+        self.W_hh = {g: fixed_to_float(w, Q3_5) for g, w in self.W_hh_q.items()}
+        self.bias = {g: fixed_to_float(b, Q3_5) for g, b in self.bias_q.items()}
+        
+        print(f"Successfully loaded and quantized layer {layer_idx} weights")
+
     def load_text_weights(self, dir_path):
         """
         Load weights from text files in the specified directory.
@@ -169,6 +281,8 @@ class LSTMReference:
         
         The weights in text files are integers that need to be scaled by the factors
         in scales_{g}.txt to get the float values, then re-quantized to Q3.5.
+        
+        NOTE: This is the old method. Use load_fp32_weights() for am_fp32_weights.
         """
         import os
         

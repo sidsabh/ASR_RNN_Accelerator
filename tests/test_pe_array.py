@@ -96,7 +96,7 @@ async def test_pe_array_parallel_mac(dut):
             dut._log.error(f"PE[{i}]: HW={acc_hw} ({acc_real:.4f}), Expected={expected} ({expected_real:.4f})")
 
     assert mismatches == 0, f"{mismatches}/{N_PE} PEs had mismatches"
-    dut._log.info(f"✓ Parallel MAC test passed - bit-exact match for all {N_PE} PEs!")
+    dut._log.info(f"Parallel MAC test passed - bit-exact match for all {N_PE} PEs!")
 
 
 @cocotb.test()
@@ -155,7 +155,7 @@ async def test_pe_array_matrix_vector(dut):
             max_error = max(max_error, error)
             dut._log.warning(f"PE[{i}]: HW={acc_hw} ({acc_real:.4f}), Expected={expected_q} ({expected_real:.4f}), error={error:.6f}")
 
-    dut._log.info(f"✓ Matrix-vector test passed (max error: {max_error:.6f})")
+    dut._log.info(f"Matrix-vector test passed (max error: {max_error:.6f})")
     assert max_error < 0.01, f"Max error {max_error} exceeds threshold"
 
 
@@ -208,7 +208,7 @@ async def test_pe_array_accumulation(dut):
             dut._log.error(f"PE[{i}]: HW={acc_hw} ({acc_real:.4f}), Expected={expected} ({expected_real:.4f})")
 
     assert mismatches == 0, f"{mismatches}/{N_PE} PEs had mismatches"
-    dut._log.info("✓ Accumulation test passed - bit-exact match!")
+    dut._log.info("Accumulation test passed - bit-exact match!")
 
 
 @cocotb.test()
@@ -252,7 +252,7 @@ async def test_pe_array_clear(dut):
         acc_after = to_signed(int(dut.acc_out[i].value), 32)
         assert acc_after == 0, f"PE[{i}] accumulator should be 0 after clear, got {acc_after}"
 
-    dut._log.info("✓ Clear test passed")
+    dut._log.info("Clear test passed")
 
 
 @cocotb.test()
@@ -303,4 +303,4 @@ async def test_pe_array_full_mvm(dut):
             dut._log.error(f"PE[{i}]: HW={acc_hw}, Expected={expected}")
 
     assert mismatches == 0, f"{mismatches}/{N_PE} PEs had mismatches"
-    dut._log.info(f"✓ Full MVM test passed - bit-exact match for all {N_PE} PEs!")
+    dut._log.info(f"Full MVM test passed - bit-exact match for all {N_PE} PEs!")
