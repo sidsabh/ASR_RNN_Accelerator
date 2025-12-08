@@ -148,7 +148,7 @@ async def test_lstm_cell_single_step(dut):
         assert c_next_hw == c_next_ref, f"Element {idx}: c_next mismatch"
         assert h_next_hw == h_next_ref, f"Element {idx}: h_next mismatch"
 
-    dut._log.info("✓ LSTM cell single timestep test passed!")
+    dut._log.info("LSTM cell single timestep test passed!")
 
 
 @cocotb.test(skip=True)
@@ -234,4 +234,4 @@ async def test_lstm_cell_sequence(dut):
         h_state = h_hw
         c_state = c_hw
 
-    dut._log.info("✓ LSTM cell sequence test passed!")
+    dut._log.info("LSTM cell sequence test passed!")

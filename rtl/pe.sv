@@ -54,7 +54,7 @@ module pe (
 
     // Q3.5 × Q3.5 → Q6.10
     // Both inputs are 8-bit signed, product is 16-bit signed
-    // Fractional bits: 5 + 5 = 10 ✓
+    // Fractional bits: 5 + 5 = 10
     assign product_q6_10 = weight * data;
 
     //==========================================================================

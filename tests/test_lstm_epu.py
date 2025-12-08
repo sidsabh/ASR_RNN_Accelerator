@@ -168,7 +168,7 @@ async def test_epu_activations(dut):
     assert c_next_hw == c_next_ref, f"Cell state mismatch: {c_next_hw} != {c_next_ref}"
     assert h_next_hw == h_next_ref, f"Hidden state mismatch: {h_next_hw} != {h_next_ref}"
 
-    dut._log.info("✓ EPU activation test passed")
+    dut._log.info("EPU activation test passed")
 
 
 @cocotb.test()
@@ -217,7 +217,7 @@ async def test_epu_cell_update(dut):
 
     assert c_next_hw == c_next_ref, f"Cell update mismatch: {c_next_hw} != {c_next_ref}"
 
-    dut._log.info("✓ Cell state update test passed")
+    dut._log.info("Cell state update test passed")
 
 
 @cocotb.test(skip=True)
@@ -283,7 +283,7 @@ async def test_epu_random_inputs(dut):
                           f"h_next HW={h_next_hw} Ref={h_next_ref}")
 
     assert mismatches == 0, f"{mismatches}/{num_tests} tests had mismatches"
-    dut._log.info(f"✓ Random input test passed - {num_tests}/{ num_tests} bit-exact matches!")
+    dut._log.info(f"Random input test passed - {num_tests}/{ num_tests} bit-exact matches!")
 
 
 @cocotb.test(skip=True)
@@ -344,4 +344,4 @@ async def test_epu_sequential(dut):
         # Update state for next timestep
         c_state = c_next_hw
 
-    dut._log.info("✓ Sequential operation test passed")
+    dut._log.info("Sequential operation test passed")

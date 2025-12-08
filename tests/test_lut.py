@@ -82,7 +82,7 @@ async def test_sigmoid_lut_sweep(dut):
                           f"Ref={data_ref} ({ref_val:.4f}), diff={diff}")
 
     assert mismatches == 0, f"{mismatches}/256 entries mismatched (max diff: {max_diff})"
-    dut._log.info("✓ Sigmoid LUT sweep passed - all 256 entries match!")
+    dut._log.info("Sigmoid LUT sweep passed - all 256 entries match!")
 
 
 @cocotb.test()
@@ -125,7 +125,7 @@ async def test_sigmoid_lut_key_points(dut):
 
         assert data_hw == data_ref, f"Mismatch at {description}"
 
-    dut._log.info("✓ Sigmoid key points test passed")
+    dut._log.info("Sigmoid key points test passed")
 
 
 @cocotb.test()
@@ -172,7 +172,7 @@ async def test_tanh_lut_sweep(dut):
                           f"Ref={data_ref} ({ref_val:.4f}), diff={diff}")
 
     assert mismatches == 0, f"{mismatches}/256 entries mismatched (max diff: {max_diff})"
-    dut._log.info("✓ Tanh LUT sweep passed - all 256 entries match!")
+    dut._log.info("Tanh LUT sweep passed - all 256 entries match!")
 
 
 @cocotb.test()
@@ -219,7 +219,7 @@ async def test_tanh_lut_key_points(dut):
 
         assert data_hw == data_ref, f"Mismatch at {description}"
 
-    dut._log.info("✓ Tanh key points test passed")
+    dut._log.info("Tanh key points test passed")
 
 
 @cocotb.test()
@@ -254,4 +254,4 @@ async def test_tanh_lut_symmetry(dut):
 
     # Allow up to 1 LSB of asymmetry due to quantization
     assert max_asymmetry <= 1, f"Max asymmetry {max_asymmetry} exceeds tolerance (1 LSB)"
-    dut._log.info(f"✓ Tanh symmetry test passed (max asymmetry: {max_asymmetry} LSB)")
+    dut._log.info(f"Tanh symmetry test passed (max asymmetry: {max_asymmetry} LSB)")
